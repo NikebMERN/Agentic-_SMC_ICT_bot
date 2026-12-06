@@ -1,0 +1,113 @@
+"""Create and manage local signal records from engine analyze results."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from bot.db.models import Signal, UserAccount
+from bot.engine_client import extract_decision
+from bot.services.lot_sizing import calculate_lot
+from bot.services.formatting import format_signal_message
+from bot.services.users import get_paused_pairs
+
+
+def create_signal_from_analyze(
+    session: Session,
+    user: UserAccount,
+    analyze_result: dict[str, Any],
+    *,
+    symbol: str,
+    quote_to_usd: float | None = None,
+    opened_at: datetime | None = None,
+) -> tuple[Signal, str]:
+    opened_at = opened_at or datetime.utcnow()
+    decided = extract_decision(analyze_result)
+    direction = decided["direction"]
+    hold_hours = 4.0
+    time_stop = opened_at + timedelta(hours=4)
+
+    lot = None
+    no_trade_reason = None
+    if direction in {"BUY", "SELL"} and decided["entry"] and decided["stop_loss"] and decided["take_profit"]:
+        lot = calculate_lot(
+            symbol,
+            balance=user.balance,
+            risk_pct=user.risk_pct,
+            entry=decided["entry"],
+            stop_loss=decided["stop_loss"],
+            take_profit=decided["take_profit"],
+            min_lot=user.min_lot,
+            lot_step=user.lot_step,
+            leverage=user.leverage,
+            quote_to_usd=quote_to_usd,
+        )
+        if lot.no_trade:
+            direction = "NO_TRADE"
+            no_trade_reason = lot.no_trade_reason
+
+    signal = Signal(
+        signal_id=str(uuid4()),
+        telegram_id=user.telegram_id,
+        symbol=symbol.upper(),
+        direction=direction,
+        entry=decided["entry"],
+        stop_loss=decided["stop_loss"],
+        take_profit=decided["take_profit"],
+        confidence=decided["confidence"] or 0.0,
+        p_win=float(decided["p_win"]) if decided["p_win"] is not None else None,
+        reasoning=str(decided["reasoning"] or ""),
+        expected_hold_hours=hold_hours,
+        time_stop_at=time_stop,
+        lot_size=None if not lot or lot.no_trade else lot.lot_size,
+        risk_amount=None if not lot or lot.no_trade else lot.risk_amount,
+        reward_amount=None if not lot or lot.no_trade else lot.reward_amount,
+        risk_reward=None if not lot else lot.risk_reward,
+        margin_required=None if not lot or lot.no_trade else lot.margin_required,
+        engine_review_id=decided.get("engine_review_id"),
+        feature_snapshot_id=decided.get("feature_snapshot_id"),
+        engine_payload_json=json.dumps({"decision": analyze_result.get("decision")}, default=str),
+        status="no_trade" if direction == "NO_TRADE" else "open",
+        shadow=direction == "NO_TRADE",
+        created_at=opened_at,
+    )
+    session.add(signal)
+    session.flush()
+
+    text = format_signal_message(
+        pair=signal.symbol,
+        direction=signal.direction,
+        entry=signal.entry,
+        stop_loss=signal.stop_loss,
+        take_profit=signal.take_profit,
+        lots=signal.lot_size,
+        risk_amount=signal.risk_amount,
+        reward_amount=signal.reward_amount,
+        risk_reward=signal.risk_reward,
+        margin=signal.margin_required,
+        expected_hold_hours=signal.expected_hold_hours,
+        opened_at=opened_at,
+        reasoning=signal.reasoning,
+        confidence=signal.confidence,
+        p_win=signal.p_win,
+        signal_id=signal.signal_id,
+        no_trade_reason=no_trade_reason,
+        session_note=f"Kill zone: {decided.get('killzone')}" if decided.get("killzone") else None,
+    )
+    return signal, text
+
+
+def get_signal_by_id(session: Session, signal_id: str) -> Signal | None:
+    return session.scalar(select(Signal).where(Signal.signal_id == signal_id))
+
+
+def check_pair_allowed(user: UserAccount, symbol: str) -> tuple[bool, str | None]:
+    paused = get_paused_pairs(user)
+    sym = symbol.upper()
+    if sym in paused:
+        return False, f"Signals paused for {sym}: {paused[sym]}"
+    return True, None
