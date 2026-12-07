@@ -64,6 +64,46 @@ def _is_admin(telegram_id: int) -> bool:
     return telegram_id in get_settings().admin_telegram_ids
 
 
+async def _safe_edit_message(message, text: str, **kwargs) -> None:
+    """Edit a Telegram message, respecting RetryAfter / 429."""
+    import asyncio
+
+    from telegram.error import RetryAfter, TimedOut
+
+    for attempt in range(4):
+        try:
+            await message.edit_text(text, **kwargs)
+            return
+        except RetryAfter as exc:
+            await asyncio.sleep(float(getattr(exc, "retry_after", 1)) + 0.5)
+        except TimedOut:
+            await asyncio.sleep(1.0 + attempt)
+        except Exception:
+            if attempt >= 3:
+                raise
+            await asyncio.sleep(0.5 * (attempt + 1))
+
+
+async def _safe_reply(update: Update, text: str, **kwargs) -> None:
+    import asyncio
+
+    from telegram.error import RetryAfter, TimedOut
+
+    assert update.message
+    for attempt in range(4):
+        try:
+            await update.message.reply_text(text, **kwargs)
+            return
+        except RetryAfter as exc:
+            await asyncio.sleep(float(getattr(exc, "retry_after", 1)) + 0.5)
+        except TimedOut:
+            await asyncio.sleep(1.0 + attempt)
+        except Exception:
+            if attempt >= 3:
+                raise
+            await asyncio.sleep(0.5 * (attempt + 1))
+
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     assert update.effective_user and update.message
     with session_scope() as session:
@@ -77,7 +117,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         "SmartFlow Telegram client (signals only — never auto-trades).\n"
         f"Account setup: {setup}\n\n"
-        "Commands: /setup /balance /risk /mode /pairs /sessions /signal /stats /model\n"
+        "Commands: /setup /balance /setbalance /risk /setrisk /mode /pairs /sessions\n"
+        "/signal /scan /target /pause /news /stats /model\n"
         f"\n{DISCLAIMER}"
     )
 
@@ -283,6 +324,9 @@ async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         if not user.setup_complete:
             await update.message.reply_text("Run /setup first.")
             return
+        if user.signals_paused:
+            await update.message.reply_text("Signals paused. Use /pause off to resume.")
+            return
         allowed, disc_reason = ensure_day_and_check(user)
         if not allowed:
             await update.message.reply_text(disc_reason or "Paused.")
@@ -297,9 +341,7 @@ async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 await update.message.reply_text(status.message)
                 return
         style = user.mode or "intraday"
-        # keep user fields for sizing after session closes
-        balance = user.balance
-        _ = balance
+        min_conf = float(getattr(user, "min_confidence", None) or 0.5)
 
     news = high_impact_news_warning()
     if news:
@@ -311,14 +353,104 @@ async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             result = client.analyze(symbol, trading_style=style)
         with session_scope() as session:
             user = get_or_create_user(session, update.effective_user.id, update.effective_chat.id)
-            signal, text = create_signal_from_analyze(session, user, result, symbol=symbol)
+            signal, text = create_signal_from_analyze(
+                session, user, result, symbol=symbol, min_confidence=min_conf
+            )
             sid = signal.signal_id
             direction = signal.direction
         kb = _management_keyboard(sid) if direction in {"BUY", "SELL"} else None
-        await status_msg.edit_text(text, parse_mode="Markdown", reply_markup=kb)
+        await _safe_edit_message(status_msg, text, parse_mode="Markdown", reply_markup=kb)
     except Exception as exc:
         log.exception("signal failed")
-        await status_msg.edit_text(f"Engine request failed: {exc}")
+        await _safe_edit_message(status_msg, f"Engine request failed: {exc}")
+
+
+async def scan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Scan all selected pairs via engine /analyze (signals only)."""
+    assert update.message and update.effective_user
+    ok, reason = get_rate_limiter().allow(update.effective_user.id)
+    if not ok:
+        await update.message.reply_text(reason or "Rate limited.")
+        return
+
+    with session_scope() as session:
+        user = get_or_create_user(session, update.effective_user.id, update.effective_chat.id)
+        if not user.setup_complete:
+            await update.message.reply_text("Run /setup first.")
+            return
+        if user.signals_paused:
+            await update.message.reply_text("Signals paused. Use /pause off to resume.")
+            return
+        allowed, disc_reason = ensure_day_and_check(user)
+        if not allowed:
+            await update.message.reply_text(disc_reason or "Paused.")
+            return
+        if user.mode == "intraday":
+            status = active_sessions(selected=get_sessions(user))
+            if not status.allowed:
+                await update.message.reply_text(status.message)
+                return
+        pairs = get_pairs(user)
+        style = user.mode or "intraday"
+        min_conf = float(getattr(user, "min_confidence", None) or 0.5)
+
+    await update.message.reply_text(f"Scanning {len(pairs)} pairs…")
+    lines = []
+    with _engine() as client:
+        for pair in pairs[:8]:
+            try:
+                result = client.analyze(pair, trading_style=style)
+                sig = result.get("signal") or {}
+                direction = sig.get("direction") or (result.get("decision") or {}).get("action")
+                conf = sig.get("confidence")
+                conf_f = float(conf) / 100.0 if conf is not None and float(conf) > 1.5 else (
+                    float(conf) if conf is not None else None
+                )
+                if (
+                    direction in {"BUY", "SELL", "BUY_BIAS", "SELL_BIAS"}
+                    and conf_f is not None
+                    and conf_f < min_conf
+                ):
+                    lines.append(f"{pair}: below min confidence ({conf_f:.0%} < {min_conf:.0%})")
+                    continue
+                setup = sig.get("setup_name") or "—"
+                lines.append(f"{pair}: {direction} · {setup} · conf={conf}")
+            except Exception as exc:
+                lines.append(f"{pair}: error ({exc})")
+    await _safe_reply(update, "\n".join(lines) or "No results.")
+
+
+async def target_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    assert update.message and update.effective_user
+    if not context.args:
+        await update.message.reply_text("Usage: /target 2  (daily profit target %)")
+        return
+    try:
+        value = float(str(context.args[0]).removesuffix("%"))
+        if not 0.5 <= value <= 20:
+            raise ValueError("out of range")
+        with session_scope() as session:
+            user = get_or_create_user(session, update.effective_user.id, update.effective_chat.id)
+            user.daily_profit_target_pct = value
+        await update.message.reply_text(f"Daily profit target set to {value}%.")
+    except ValueError:
+        await update.message.reply_text("Target must be a number between 0.5 and 20.")
+
+
+async def pause_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    assert update.message and update.effective_user
+    arg = (context.args[0].lower() if context.args else "on")
+    paused = arg not in {"off", "0", "false", "resume"}
+    with session_scope() as session:
+        user = get_or_create_user(session, update.effective_user.id, update.effective_chat.id)
+        user.signals_paused = paused
+    await update.message.reply_text("Signals paused." if paused else "Signals resumed.")
+
+
+async def news_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    assert update.message
+    warn = high_impact_news_warning()
+    await update.message.reply_text(warn or "No high-impact news configured/within 30 minutes.")
 
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -573,6 +705,12 @@ def register_handlers(application: Application) -> None:
     application.add_handler(CommandHandler("sessions", sessions_cmd))
     application.add_handler(CommandHandler("signal", signal_cmd))
     application.add_handler(CommandHandler("predict", signal_cmd))  # alias
+    application.add_handler(CommandHandler("scan", scan_cmd))
+    application.add_handler(CommandHandler("target", target_cmd))
+    application.add_handler(CommandHandler("setbalance", balance_cmd))
+    application.add_handler(CommandHandler("setrisk", risk_cmd))
+    application.add_handler(CommandHandler("pause", pause_cmd))
+    application.add_handler(CommandHandler("news", news_cmd))
     application.add_handler(CommandHandler("stats", stats_cmd))
     application.add_handler(CommandHandler("model", model_cmd))
     application.add_handler(CommandHandler("retrain", retrain_cmd))

@@ -28,11 +28,20 @@ def format_signal_message(
     signal_id: str | None = None,
     no_trade_reason: str | None = None,
     session_note: str | None = None,
+    setup_name: str | None = None,
+    tier: str | None = None,
+    tp1: float | None = None,
+    tp2: float | None = None,
+    sample_size: int | None = None,
+    history_note: str | None = None,
+    news_warning: str | None = None,
 ) -> str:
     lines: list[str] = []
     if signal_id:
         lines.append(f"Signal `{signal_id[:8]}`")
     lines.append(f"*{pair}* — *{direction}*")
+    if setup_name:
+        lines.append(f"Setup: {setup_name}")
     if no_trade_reason:
         lines.append(f"NO_TRADE: {no_trade_reason}")
     if session_note:
@@ -41,7 +50,11 @@ def format_signal_message(
         lines.append(f"Entry: `{entry}`")
     if stop_loss is not None:
         lines.append(f"SL: `{stop_loss}`")
-    if take_profit is not None:
+    if tp1 is not None:
+        lines.append(f"TP1: `{tp1}`")
+    if tp2 is not None:
+        lines.append(f"TP2: `{tp2}`")
+    elif take_profit is not None:
         lines.append(f"TP: `{take_profit}`")
     if lots is not None:
         lines.append(f"Lots: `{lots}`")
@@ -58,7 +71,14 @@ def format_signal_message(
     lines.append(f"Expected hold: {hold_lo:.0f}–{hold_hi:.0f}h")
     lines.append(f"Time-stop countdown: {countdown_to_time_stop(opened_at, 4.0)}")
     if confidence is not None:
-        lines.append(f"Confidence: {confidence:.0%}")
+        tier_s = f" ({tier})" if tier else ""
+        lines.append(f"Confidence: {confidence:.0%}{tier_s}")
+    if sample_size is not None:
+        lines.append(f"Comparable samples: {sample_size}")
+    if history_note:
+        lines.append(history_note)
+    if news_warning:
+        lines.append(news_warning)
     if p_win is not None:
         lines.append(f"P(win): {p_win:.0%}")
     why = (reasoning or "").strip() or "No reasoning provided by engine."

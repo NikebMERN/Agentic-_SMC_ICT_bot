@@ -20,6 +20,7 @@ class DisciplineState:
     balance: float
     paused: bool
     reason: str | None = None
+    daily_profit_target_pct: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ def reset_if_new_day(state: DisciplineState, now: datetime | None = None) -> Dis
         balance=state.balance,
         paused=False,
         reason=None,
+        daily_profit_target_pct=getattr(state, "daily_profit_target_pct", 2.0),
     )
 
 
@@ -68,6 +70,16 @@ def check_can_send_signal(state: DisciplineState, now: datetime | None = None) -
         reason = (
             f"Daily loss cap reached ({state.day_pnl_r:.2f}R ≤ "
             f"-{abs(state.daily_loss_cap_pct):.1f}R). Signals resume next day."
+        )
+        state.paused = True
+        state.reason = reason
+        return DisciplineCheck(False, reason, state)
+
+    profit_target = abs(getattr(state, "daily_profit_target_pct", 2.0) or 2.0)
+    if state.day_pnl_r >= profit_target:
+        reason = (
+            f"Daily profit target reached ({state.day_pnl_r:.2f}R ≥ "
+            f"{profit_target:.1f}R). Signals resume next day."
         )
         state.paused = True
         state.reason = reason

@@ -221,42 +221,71 @@ def _safe_json(resp: httpx.Response) -> Any:
 
 
 def extract_decision(analyze_result: dict[str, Any]) -> dict[str, Any]:
-    """Normalize engine /analyze payload into bot-facing fields."""
+    """Normalize engine /analyze payload into bot-facing fields.
+
+    Prefers the shared `signal` contract (setup_id, TP1/TP2, calibrated
+    confidence, history, news) when present.
+    """
     decision = analyze_result.get("decision") or {}
     ml = analyze_result.get("ml") or {}
     prediction = analyze_result.get("prediction") or {}
     entry_plan = prediction.get("entryPlan") or {}
+    signal = analyze_result.get("signal") or {}
 
-    action = decision.get("action") or prediction.get("direction") or "NO_TRADE"
-    action_u = str(action).upper()
-    if action_u in {"BUY_BIAS", "BUY"}:
-        direction = "BUY"
-    elif action_u in {"SELL_BIAS", "SELL"}:
-        direction = "SELL"
-    elif "WAIT" in action_u:
-        direction = "NO_TRADE"
-    elif action_u == "NO_TRADE":
-        direction = "NO_TRADE"
+    if signal.get("direction"):
+        direction = str(signal["direction"]).upper()
     else:
-        direction = action_u
+        action = decision.get("action") or prediction.get("direction") or "NO_TRADE"
+        action_u = str(action).upper()
+        if action_u in {"BUY_BIAS", "BUY"}:
+            direction = "BUY"
+        elif action_u in {"SELL_BIAS", "SELL"}:
+            direction = "SELL"
+        elif "WAIT" in action_u or action_u == "NO_TRADE":
+            direction = "NO_TRADE"
+        else:
+            direction = action_u
 
-    entry = decision.get("entry") or entry_plan.get("entryZoneLow")
-    sl = decision.get("stop_loss") or decision.get("invalidation_price") or entry_plan.get("invalidationPrice")
-    tp = decision.get("take_profit") or decision.get("target_liquidity") or entry_plan.get("targetLiquidityPrice")
+    entry = signal.get("entry") or decision.get("entry") or entry_plan.get("entryZoneLow")
+    sl = signal.get("sl") or decision.get("stop_loss") or decision.get("invalidation_price") or entry_plan.get("invalidationPrice")
+    tp = signal.get("tp2") or signal.get("tp1") or decision.get("take_profit") or decision.get("target_liquidity") or entry_plan.get("targetLiquidityPrice")
     reasoning = decision.get("reasoning") or prediction.get("reasoning") or ""
     if isinstance(reasoning, list):
         reasoning = ". ".join(str(r) for r in reasoning)
+    if signal.get("reasons"):
+        reasoning = ". ".join(str(r) for r in signal["reasons"]) + ((". " + reasoning) if reasoning else "")
+
+    conf = signal.get("confidence")
+    if conf is not None and float(conf) > 1.5:
+        conf = float(conf) / 100.0
+    elif conf is not None:
+        conf = float(conf)
+    else:
+        conf = float(decision.get("confidence") or prediction.get("confidence") or 0.0)
 
     return {
         "direction": direction,
-        "raw_action": action_u,
+        "raw_action": direction,
         "entry": float(entry) if entry is not None else None,
         "stop_loss": float(sl) if sl is not None else None,
         "take_profit": float(tp) if tp is not None else None,
-        "confidence": float(decision.get("confidence") or prediction.get("confidence") or 0.0),
+        "tp1": signal.get("tp1"),
+        "tp2": signal.get("tp2"),
+        "confidence": conf,
+        "tier": signal.get("tier") or prediction.get("confidenceTier"),
+        "setup_id": signal.get("setup_id") or prediction.get("setupId"),
+        "setup_name": signal.get("setup_name") or prediction.get("setupName"),
         "p_win": ml.get("meta_ml_probability"),
         "reasoning": reasoning,
-        "risk_reward": decision.get("risk_reward") or entry_plan.get("riskReward"),
+        "risk_reward": signal.get("rr") or decision.get("risk_reward") or entry_plan.get("riskReward"),
+        "lot_size": signal.get("lot_size"),
+        "risk_pct": signal.get("risk_pct"),
+        "risk_money": signal.get("risk_money"),
+        "history": signal.get("history") or prediction.get("history"),
+        "news": signal.get("news") or prediction.get("news"),
+        "sample_size": signal.get("sample_size"),
+        "confidence_breakdown": signal.get("confidence_breakdown") or prediction.get("confidenceBreakdown"),
+        "warnings": signal.get("warnings") or [],
         "engine_review_id": analyze_result.get("review_id"),
         "feature_snapshot_id": _feature_snapshot_id(analyze_result),
         "killzone": (analyze_result.get("analysis_summary") or {}).get("killzone")
