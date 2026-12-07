@@ -1,0 +1,42 @@
+services:
+  - type: worker
+    name: smartflow-telegram-client
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python -m bot.main
+    maxShutdownDelaySeconds: 60
+    autoDeployTrigger: checksPass
+    disk:
+      name: bot-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        value: sqlite:////app/data/bot.db
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ENGINE_API_URL
+        sync: false
+      - key: ENGINE_EMAIL
+        sync: false
+      - key: ENGINE_PASSWORD
+        sync: false
+      - key: ENGINE_OUTCOMES_PATH
+        value: /outcomes
+      - key: ENGINE_ADMIN_EMAIL
+        sync: false
+      - key: ENGINE_ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_TELEGRAM_IDS
+        sync: false
+      - key: NEWS_API_URL
+        sync: false
+      - key: KILLZONES
+        value: London=02:00-05:00,NewYork=07:00-10:00
+      - key: RATE_LIMIT_PER_HOUR
+        value: "20"

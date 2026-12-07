@@ -16,6 +16,12 @@ cp .env.example .env   # fill TELEGRAM_BOT_TOKEN + ENGINE_* credentials
 python3 -m bot.main
 ```
 
+## Production (Render)
+
+Blueprint: [`render.yaml`](render.yaml). Deploys a Docker worker with a 1 GB disk at `/app/data` for SQLite.
+
+Required secrets in Render: `TELEGRAM_BOT_TOKEN`, `ENGINE_EMAIL` + `ENGINE_PASSWORD`, and optionally admin credentials. Point `ENGINE_API_URL` at the SmartFlow API service URL. Keep the engine’s built-in Telegram worker disabled (`TELEGRAM_BOT_ENABLED=false`) when this client is the sole bot.
+
 ## Commands
 
 | Command | Purpose |
