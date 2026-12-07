@@ -24,6 +24,7 @@ def create_signal_from_analyze(
     symbol: str,
     quote_to_usd: float | None = None,
     opened_at: datetime | None = None,
+    min_confidence: float | None = None,
 ) -> tuple[Signal, str]:
     opened_at = opened_at or datetime.utcnow()
     decided = extract_decision(analyze_result)
@@ -31,8 +32,23 @@ def create_signal_from_analyze(
     hold_hours = 4.0
     time_stop = opened_at + timedelta(hours=4)
 
+    floor = min_confidence
+    if floor is None:
+        floor = float(getattr(user, "min_confidence", None) or 0.5)
+    conf = decided.get("confidence")
+    if (
+        direction in {"BUY", "SELL"}
+        and conf is not None
+        and float(conf) < float(floor)
+    ):
+        direction = "NO_TRADE"
+        no_trade_reason = (
+            f"Confidence {float(conf):.0%} below your minimum {float(floor):.0%}"
+        )
+    else:
+        no_trade_reason = None
+
     lot = None
-    no_trade_reason = None
     engine_lot = decided.get("lot_size")
     if direction in {"BUY", "SELL"} and decided["entry"] and decided["stop_loss"] and decided["take_profit"]:
         if engine_lot:
@@ -64,7 +80,9 @@ def create_signal_from_analyze(
     hist = decided.get("history") or {}
     news = decided.get("news") or {}
     news_warning = None
-    if news.get("block") or news.get("bias") == "block":
+    if news.get("unavailable") or news.get("bias") == "unavailable":
+        news_warning = f"News unavailable: {news.get('unavailable_reason') or 'feed down — treat with caution'}"
+    elif news.get("block") or news.get("bias") == "block":
         news_warning = "News block: high-impact event near trade horizon"
     elif news.get("items"):
         news_warning = "News: " + "; ".join(

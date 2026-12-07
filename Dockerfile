@@ -12,9 +12,14 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY bot/ bot/
 COPY pytest.ini .
+COPY docs/ docs/
 
-RUN mkdir -p /app/data && chmod 777 /app/data
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app
 
 ENV DATABASE_URL=sqlite:////app/data/bot.db
+
+USER appuser
 
 CMD ["python", "-m", "bot.main"]

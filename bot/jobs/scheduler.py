@@ -192,20 +192,26 @@ def _notify(application, telegram_id: int, text: str) -> None:
         with session_scope() as session:
             user = session.scalar(select(UserAccount).where(UserAccount.telegram_id == telegram_id))
             chat_id = user.chat_id if user else telegram_id
-        loop = getattr(application, "_bot_loop", None)
 
         async def _send():
-            await application.bot.send_message(chat_id=chat_id, text=text)
+            from telegram.error import RetryAfter, TimedOut
+
+            for attempt in range(4):
+                try:
+                    await application.bot.send_message(chat_id=chat_id, text=text)
+                    return
+                except RetryAfter as exc:
+                    await asyncio.sleep(float(getattr(exc, "retry_after", 1)) + 0.5)
+                except TimedOut:
+                    await asyncio.sleep(1.0 + attempt)
+                except Exception:
+                    if attempt >= 3:
+                        raise
+                    await asyncio.sleep(0.5 * (attempt + 1))
 
         try:
             asyncio.get_event_loop().create_task(_send())
         except RuntimeError:
-            # No running loop in this thread — use sync request helper if available
-            try:
-                application.bot._bot.request.post  # type: ignore[attr-defined]
-            except Exception:
-                pass
-            # Best-effort: schedule via application's create_task if present
             if hasattr(application, "create_task"):
                 application.create_task(_send())
             else:

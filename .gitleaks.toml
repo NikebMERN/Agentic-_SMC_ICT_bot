@@ -1,0 +1,8 @@
+# Allowlist for the thin Telegram client (no secrets committed).
+title = "smartflow-bot-gitleaks"
+
+[allowlist]
+description = "Docs and placeholders"
+paths = [
+  '''\.gitleaks\.toml$''',
+]
