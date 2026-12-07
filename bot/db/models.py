@@ -37,6 +37,9 @@ class UserAccount(Base):
     leverage: Mapped[int] = mapped_column(Integer, default=100)
     risk_pct: Mapped[float] = mapped_column(Float, default=1.0)  # percent, e.g. 1.0 = 1%
     daily_loss_cap_pct: Mapped[float] = mapped_column(Float, default=3.0)
+    daily_profit_target_pct: Mapped[float] = mapped_column(Float, default=2.0)
+    signals_paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    min_confidence: Mapped[float] = mapped_column(Float, default=0.5)
     min_lot: Mapped[float] = mapped_column(Float, default=0.01)
     lot_step: Mapped[float] = mapped_column(Float, default=0.01)
     setup_complete: Mapped[bool] = mapped_column(Boolean, default=False)

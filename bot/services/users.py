@@ -147,6 +147,7 @@ def to_discipline_state(user: UserAccount) -> DisciplineState:
         balance=user.balance or 0.0,
         paused=bool(user.discipline_paused),
         reason=user.discipline_reason,
+        daily_profit_target_pct=getattr(user, "daily_profit_target_pct", None) or 2.0,
     )
 
 

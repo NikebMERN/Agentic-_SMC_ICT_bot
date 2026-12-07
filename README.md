@@ -27,6 +27,11 @@ python3 -m bot.main
 | `/pairs EURUSD GBPJPY` | Selected pairs |
 | `/sessions London NewYork` | Kill zones to trade |
 | `/signal EURUSD` | Request engine analysis + sized signal |
+| `/scan` | Analyze all selected pairs (summary) |
+| `/target 2` | Daily profit target % (stop after hit) |
+| `/pause` / `/pause off` | Pause or resume all signals |
+| `/news` | High-impact news warning window |
+| `/setbalance` `/setrisk` | Aliases for balance / daily loss cap |
 | `/stats 7` or `/stats 30` | Performance |
 | `/model` | Champion version + pair health; pauses drifted pairs |
 | `/retrain` `/promote` `/rollback` `/perf` | Admin-only (confirm required) |
@@ -40,7 +45,10 @@ Inline buttons on tradeable signals: **Taken / Skipped / Closed**, then a one-ta
 Body: `{ "symbol": "EURUSD", "tradingStyle": "intraday", "horizon": "intraday" }`  
 Auth: `Authorization: Bearer <JWT>` from `POST /login`.
 
-Expected fields (mapped by the bot): direction/action, entry, SL, TP, confidence, `ml.meta_ml_probability`, reasoning, `review_id`.
+Prefers the shared `signal` contract when present: `setup_id` / `setup_name`,
+`direction`, `entry`, `sl`, `tp1` / `tp2`, calibrated `confidence` + `tier`,
+`confidence_breakdown`, `history`, `news`, `lot_size`, `rr`, `sample_size`.
+Falls back to legacy `decision` / `prediction` fields for older engines.
 
 ### Outcomes — `POST /outcomes` (configurable via `ENGINE_OUTCOMES_PATH`)
 
